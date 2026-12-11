@@ -1,3 +1,4 @@
 #!/bin/sh
 sudo -A cpupower frequency-set -u 4.50GHz -g performance
 sudo -A sh -c 'echo performance > /sys/devices/platform/asus-nb-wmi/platform-profile/platform-profile-0/profile'
+notify-send "🔓 Unlocked" "Performance profile, 4.50GHz performance governor"

@@ -1,3 +1,4 @@
 #!/bin/sh
 sudo -A cpupower frequency-set -u 2.8GHz -g powersave
 sudo -A sh -c 'echo balanced > /sys/devices/platform/asus-nb-wmi/platform-profile/platform-profile-0/profile'
+notify-send "🔒 Locked" "Balanced profile, 2.8GHz powersave governor"
