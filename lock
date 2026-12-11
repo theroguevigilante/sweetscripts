@@ -1,8 +1,8 @@
 #!/bin/sh
 sudo -A sh -c 'echo 1 > /sys/devices/system/cpu/intel_pstate/no_turbo'
-sudo -A cpupower frequency-set -u 2.80GHz -g powersave
+sudo -A cpupower frequency-set -u 2.50GHz -g powersave
 sudo -A sh -c 'for p in /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference; do echo balance_power > "$p"; done'
 sudo -A sh -c 'echo balanced > /sys/devices/platform/asus-nb-wmi/platform-profile/platform-profile-0/profile'
 sudo -A sh -c 'echo 0 > /sys/devices/platform/asus-nb-wmi/fan_boost_mode'
 sudo -A nvidia-smi -lgc 300,1100
-notify-send "🔒 Locked" "Balanced profile, fans auto, turbo off, GPU clocks 300-1100MHz"
+notify-send "🔒 Locked" "Balanced profile, fans auto, turbo off, CPU base 2.50GHz, GPU clocks 300-1100MHz"
