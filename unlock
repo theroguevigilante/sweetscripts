@@ -1,4 +1,6 @@
 #!/bin/sh
-sudo -A cpupower frequency-set -u 4.50GHz -g performance
+sudo -A sh -c 'echo 0 > /sys/devices/system/cpu/intel_pstate/no_turbo'
+sudo -A cpupower frequency-set -u 3.50GHz -g performance
 sudo -A sh -c 'echo performance > /sys/devices/platform/asus-nb-wmi/platform-profile/platform-profile-0/profile'
-notify-send "🔓 Unlocked" "Performance profile, 4.50GHz performance governor"
+sudo -A nvidia-smi -lgc 900,1200
+notify-send "🔓 Unlocked" "Performance profile, CPU cap 3.50GHz, GPU clocks 900-1200MHz"
