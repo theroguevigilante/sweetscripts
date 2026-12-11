@@ -1,6 +1,7 @@
 #!/bin/sh
 sudo -A sh -c 'echo 0 > /sys/devices/system/cpu/intel_pstate/no_turbo'
-sudo -A cpupower frequency-set -u 3.50GHz -g performance
+sudo -A cpupower frequency-set -u 3.50GHz -g powersave
+sudo -A sh -c 'for p in /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference; do echo balance_power > "$p"; done'
 sudo -A sh -c 'echo performance > /sys/devices/platform/asus-nb-wmi/platform-profile/platform-profile-0/profile'
 sudo -A nvidia-smi -lgc 900,1200
-notify-send "🔓 Unlocked" "Performance profile, CPU cap 3.50GHz, GPU clocks 900-1200MHz"
+notify-send "🔓 Unlocked" "Asus performance profile, CPU cap 3.50GHz powersave governor, GPU clocks 900-1200MHz"
