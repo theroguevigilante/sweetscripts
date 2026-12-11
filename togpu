@@ -24,16 +24,13 @@ Section \"OutputClass\"
     Option \"PrimaryGPU\" \"yes\"
 EndSection
 EOF"
-        # Enable modules and link xinitrc
         [ -f "$MODS" ] && sudo rm "$MODS"
-        ln -sf "$HOME/.xinitrc.nvidia" "$HOME/.xinitrc"
         ;;
 
     hybrid)
         printf "Enabling HYBRID mode...\n"
         [ -f "$CONF" ] && sudo rm "$CONF"
         [ -f "$MODS" ] && sudo rm "$MODS"
-        ln -sf "$HOME/.xinitrc.hybrid" "$HOME/.xinitrc"
         ;;
 
     intel)
@@ -47,7 +44,6 @@ blacklist nvidia_modeset
 blacklist nvidia_uvm
 blacklist nouveau
 EOF"
-        ln -sf "$HOME/.xinitrc.intel" "$HOME/.xinitrc"
         ;;
 
     *)
