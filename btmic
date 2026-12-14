@@ -1,0 +1,104 @@
+#!/bin/sh
+
+# Switch a Bluetooth headset between hi-fi A2DP playback and the call
+# profile that exposes its microphone.
+# usage: btmic [on|off|toggle|status]
+
+state_file="${XDG_RUNTIME_DIR:-/tmp}/btmic.state"
+
+bt_card() {
+	pactl list cards short 2>/dev/null | awk '$2 ~ /^bluez_card/ { print $2; exit }'
+}
+
+card_profile() {
+	pactl list cards 2>/dev/null | awk -v card="$1" '
+		/^Card #/                 { found = 0 }
+		$1 == "Name:" && $2 == card { found = 1 }
+		found && $1 == "Active" && $2 == "Profile:" { print $3; exit }
+	'
+}
+
+bluez_source() {
+	pactl list sources short 2>/dev/null | awk '$2 ~ /^bluez_input/ { print $2; exit }'
+}
+
+mic_on() {
+	card=$(bt_card)
+	if [ -z "$card" ]; then
+		notify-send "btmic" "No connected Bluetooth audio device" 2>/dev/null
+		exit 1
+	fi
+	profile=$(card_profile "$card")
+	case $profile in
+		headset-*)
+			notify-send "btmic" "Microphone profile already active" 2>/dev/null
+			exit 0 ;;
+	esac
+	{ printf '%s\n' "$profile"; pactl get-default-source 2>/dev/null; } > "$state_file"
+	if pactl list cards 2>/dev/null | grep -q 'headset-head-unit: '; then
+		target=headset-head-unit
+	elif pactl list cards 2>/dev/null | grep -q 'headset-head-unit-cvsd: '; then
+		target=headset-head-unit-cvsd
+	else
+		notify-send "btmic" "Headset profile not available on $card" 2>/dev/null
+		exit 1
+	fi
+	if ! pactl set-card-profile "$card" "$target" 2>/dev/null; then
+		target=headset-head-unit-cvsd
+		pactl set-card-profile "$card" "$target" 2>/dev/null || exit 1
+	fi
+	i=0
+	src=
+	while [ "$i" -lt 3 ] && [ -z "$src" ]; do
+		src=$(bluez_source)
+		[ -n "$src" ] || sleep 1
+		i=$((i + 1))
+	done
+	[ -n "$src" ] && pactl set-default-source "$src"
+	notify-send "btmic" "Mic on ($target)" 2>/dev/null
+}
+
+mic_off() {
+	card=$(bt_card)
+	[ -n "$card" ] || exit 0
+	case $(card_profile "$card") in
+		headset-*) ;;
+		*) exit 0 ;;
+	esac
+	restore=a2dp-sink
+	prev_src=
+	if [ -f "$state_file" ]; then
+		{ read -r restore; read -r prev_src; } < "$state_file"
+	fi
+	pactl set-card-profile "$card" "$restore" 2>/dev/null ||
+		pactl set-card-profile "$card" a2dp-sink 2>/dev/null
+	if [ -n "$prev_src" ] &&
+		pactl list sources short | awk -v s="$prev_src" '$2 == s { f = 1 } END { exit !f }'; then
+		pactl set-default-source "$prev_src"
+	fi
+	rm -f "$state_file"
+	notify-send "btmic" "Mic off ($restore)" 2>/dev/null
+}
+
+status() {
+	card=$(bt_card)
+	if [ -z "$card" ]; then
+		printf 'no Bluetooth audio device connected\n'
+		return
+	fi
+	printf 'card:           %s\n' "$card"
+	printf 'profile:        %s\n' "$(card_profile "$card")"
+	printf 'default source: %s\n' "$(pactl get-default-source 2>/dev/null)"
+}
+
+case ${1:-toggle} in
+	on)     mic_on ;;
+	off)    mic_off ;;
+	toggle) case $(card_profile "$(bt_card)") in
+			headset-*) mic_off ;;
+			*) mic_on ;;
+		esac ;;
+	status) status ;;
+	*)      printf 'usage: %s [on|off|toggle|status]\n' "${0##*/}" >&2
+		exit 2 ;;
+esac
