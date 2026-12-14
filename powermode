@@ -1,0 +1,253 @@
+#!/bin/sh
+#
+# powermode - ASUS TUF FX506LH power/thermal modes.
+# POSIX sh. All privileged writes happen in one sudo invocation.
+# Run without arguments for a dmenu picker (like bcn/wcn).
+
+set -eu
+
+notify() {
+	if [ "$(id -u)" -eq 0 ]; then
+		return 0
+	fi
+	if command -v notify-send >/dev/null 2>&1; then
+		notify-send "$1" "${2:-}" || true
+	fi
+}
+
+usage() {
+	cat >&2 <<'EOF'
+usage: powermode [hush|lock|unlock|status]
+
+No argument opens a dmenu picker.
+  hush    quiet profile, silent fan, 2.0 GHz ceiling
+  lock    balanced profile, normal fan, 2.5 GHz ceiling (boot default)
+  unlock  performance profile, overboost fan, 4.5 GHz ceiling (AC only)
+  status  show current settings and sensors
+EOF
+	exit 2
+}
+
+status() {
+	ac=off
+	if [ "$(cat /sys/class/power_supply/ACAD/online 2>/dev/null || printf 0)" = 1 ]; then
+		ac=on
+	fi
+
+	profile=$(cat /sys/firmware/acpi/platform_profile 2>/dev/null || printf '?')
+	turbo=$(cat /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null || printf '?')
+	boost=$(cat /sys/devices/platform/asus-nb-wmi/fan_boost_mode 2>/dev/null || printf '?')
+
+	policy=/sys/devices/system/cpu/cpufreq/policy0
+	gov=$(cat "$policy/scaling_governor" 2>/dev/null || printf '?')
+	max=$(cat "$policy/scaling_max_freq" 2>/dev/null || printf '?')
+	epp=$(cat "$policy/energy_performance_preference" 2>/dev/null || printf '?')
+
+	pkg_temp='?'
+	for z in /sys/class/thermal/thermal_zone*; do
+		[ "$(cat "$z/type" 2>/dev/null)" = x86_pkg_temp ] || continue
+		t=$(cat "$z/temp" 2>/dev/null || true)
+		if [ -n "$t" ]; then
+			pkg_temp="$((t / 1000))C"
+		fi
+	done
+
+	fan_rpm='?'
+	for h in /sys/class/hwmon/hwmon*; do
+		[ "$(cat "$h/name" 2>/dev/null)" = asus ] || continue
+		fan_rpm=$(cat "$h/fan1_input" 2>/dev/null || printf '?')
+	done
+
+	case "$profile:$turbo:$max" in
+	quiet:1:2000000) current=hush ;;
+	balanced:1:2500000) current=lock ;;
+	performance:0:4500000) current=unlock ;;
+	*) current=custom ;;
+	esac
+
+	printf '%-17s %s\n' 'mode:' "$current"
+	printf '%-17s %s\n' 'ac:' "$ac"
+	printf '%-17s %s\n' 'platform_profile:' "$profile"
+	printf '%-17s %s\n' 'governor:' "$gov"
+	printf '%-17s %s\n' 'scaling_max_freq:' "$max"
+	printf '%-17s %s\n' 'epp:' "$epp"
+	printf '%-17s %s\n' 'no_turbo:' "$turbo"
+	printf '%-17s %s\n' 'fan_boost_mode:' "$boost"
+	printf '%-17s %s\n' 'package_temp:' "$pkg_temp"
+	printf '%-17s %s\n' 'cpu_fan:' "$fan_rpm rpm (asus-wmi; run fan-rpm for EC tach)"
+
+	if command -v nvidia-smi >/dev/null 2>&1; then
+		nvidia-smi --query-gpu=temperature.gpu,power.draw,clocks.sm \
+			--format=csv,noheader,nounits 2>/dev/null |
+			awk -F', ' '{ printf "%-17s %sC %sW %sMHz\n", "gpu:", $1, $2, $3 }'
+	fi
+
+	case "$max" in
+	''|*[!0-9]*) max_label=$max ;;
+	*) max_label="$((max / 1000))MHz" ;;
+	esac
+
+	notify 'powermode: status' \
+		"mode=$current profile=$profile ceiling=$max_label temp=$pkg_temp"
+}
+
+menu() {
+	if ! command -v dmenu >/dev/null 2>&1; then
+		usage
+	fi
+	choice=$(printf '%s\n' \
+		'hush    quiet / 2.0 GHz' \
+		'lock    balanced / 2.5 GHz' \
+		'unlock  performance / 4.5 GHz (AC only)' \
+		'status  show current state' |
+		dmenu -l 10 -fn Monospace-15) || exit 0
+	[ -n "$choice" ] || exit 0
+	mode=${choice%% *}
+	case $mode in
+	hush|lock|unlock|status) ;;
+	*) exit 0 ;;
+	esac
+}
+
+mode=${1:-}
+if [ -z "$mode" ]; then
+	menu
+elif [ $# -ne 1 ]; then
+	usage
+fi
+
+case $mode in
+hush)
+	profile=quiet
+	boost=2
+	turbo=1
+	max=2000000
+	epp=power
+	gpu=300,600
+	desc='quiet profile, 2.0 GHz cap, silent fan'
+	;;
+lock)
+	profile=balanced
+	boost=0
+	turbo=1
+	max=2500000
+	epp=balance_power
+	gpu=300,1100
+	desc='balanced profile, 2.5 GHz cap, normal fan'
+	;;
+unlock)
+	profile=performance
+	boost=1
+	turbo=0
+	max=4500000
+	epp=performance
+	gpu=reset
+	desc='performance profile, 4.5 GHz cap, overboost fan'
+	;;
+status)
+	status
+	exit 0
+	;;
+*)
+	usage
+	;;
+esac
+
+if [ "$mode" = unlock ]; then
+	ac=$(cat /sys/class/power_supply/ACAD/online 2>/dev/null || printf 0)
+	if [ "$ac" != 1 ]; then
+		printf '%s\n' 'powermode: refusing to unlock on battery (AC offline)' >&2
+		notify 'powermode: unlock refused' 'AC offline; staying on battery'
+		exit 1
+	fi
+fi
+
+root_script='
+set -eu
+
+profile=$1
+boost=$2
+turbo=$3
+max=$4
+epp=$5
+gpu=$6
+
+fail=0
+check() {
+	name=$1
+	want=$2
+	got=$3
+	if [ "$got" != "$want" ]; then
+		printf "powermode: %s: wanted %s, got %s\n" "$name" "$want" "$got" >&2
+		fail=1
+	fi
+}
+
+printf "%s\n" "$turbo" > /sys/devices/system/cpu/intel_pstate/no_turbo
+
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+	printf "%s\n" powersave > "$p/scaling_governor"
+	printf "%s\n" "$max" > "$p/scaling_max_freq"
+	if [ -w "$p/energy_performance_preference" ]; then
+		printf "%s\n" "$epp" > "$p/energy_performance_preference"
+	fi
+done
+
+printf "%s\n" "$profile" > /sys/firmware/acpi/platform_profile
+
+if [ -w /sys/devices/platform/asus-nb-wmi/fan_boost_mode ]; then
+	printf "%s\n" "$boost" > /sys/devices/platform/asus-nb-wmi/fan_boost_mode
+else
+	printf "%s\n" "powermode: fan_boost_mode not writable, skipped" >&2
+fi
+
+if command -v nvidia-smi >/dev/null 2>&1; then
+	if [ "$gpu" = reset ]; then
+		nvidia-smi -rgc >/dev/null || fail=1
+	else
+		nvidia-smi -lgc "$gpu" >/dev/null || fail=1
+	fi
+fi
+
+check no_turbo "$turbo" "$(cat /sys/devices/system/cpu/intel_pstate/no_turbo)"
+check platform_profile "$profile" "$(cat /sys/firmware/acpi/platform_profile)"
+
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+	check "$p/scaling_governor" powersave "$(cat "$p/scaling_governor")"
+	check "$p/scaling_max_freq" "$max" "$(cat "$p/scaling_max_freq")"
+	if [ -e "$p/energy_performance_preference" ]; then
+		check "$p/energy_performance_preference" "$epp" "$(cat "$p/energy_performance_preference")"
+	fi
+done
+
+if [ -w /sys/devices/platform/asus-nb-wmi/fan_boost_mode ]; then
+	check fan_boost_mode "$boost" "$(cat /sys/devices/platform/asus-nb-wmi/fan_boost_mode)"
+fi
+
+if [ "$fail" -eq 0 ]; then
+	printf "powermode: profile=%s no_turbo=%s max=%s epp=%s fan_boost=%s\n" \
+		"$profile" "$turbo" "$max" "$epp" "$boost"
+fi
+
+[ "$fail" -eq 0 ]
+'
+
+if [ "$(id -u)" -eq 0 ]; then
+	if sh -c "$root_script" sh "$profile" "$boost" "$turbo" "$max" "$epp" "$gpu"; then
+		:
+	else
+		rc=$?
+		notify "powermode: $mode failed" 'see terminal for details'
+		exit "$rc"
+	fi
+else
+	if sudo -A sh -c "$root_script" sh "$profile" "$boost" "$turbo" "$max" "$epp" "$gpu"; then
+		:
+	else
+		rc=$?
+		notify "powermode: $mode failed" 'see terminal for details'
+		exit "$rc"
+	fi
+fi
+
+notify "powermode: $mode" "$desc"

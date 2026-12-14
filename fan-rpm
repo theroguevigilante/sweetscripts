@@ -1,0 +1,118 @@
+#!/bin/sh
+#
+# fan-rpm - read CPU/GPU fan RPM from the FX506LH EC tachometers.
+# Read-only. Uses ec_sys + debugfs; needs root for the EC read.
+#
+# usage: fan-rpm [all|cpu|gpu]
+
+set -eu
+
+notify() {
+	if [ "$(id -u)" -eq 0 ]; then
+		return 0
+	fi
+	if command -v notify-send >/dev/null 2>&1; then
+		notify-send 'Fan RPM' "$1" 2>/dev/null || true
+	fi
+}
+
+mode=${1:-all}
+case $mode in
+all|cpu|gpu) ;;
+*)
+	printf 'usage: %s [all|cpu|gpu]\n' "${0##*/}" >&2
+	exit 2
+	;;
+esac
+
+ec_path=${FAN_EC_IO:-/sys/kernel/debug/ec/ec0/io}
+
+if [ -r "$ec_path" ]; then
+	if ! bytes=$(od -An -tu1 -j 102 -N 4 "$ec_path" 2>/dev/null); then
+		printf '%s\n' 'fan-rpm: EC read failed (I/O error)' >&2
+		notify 'EC read failed (I/O error)'
+		exit 1
+	fi
+else
+	root_script='
+set -eu
+modprobe ec_sys
+if [ "$(cat /sys/module/ec_sys/parameters/write_support 2>/dev/null)" = Y ]; then
+	printf "%s\n" "fan-rpm: warning: ec_sys write_support=Y; this script only reads" >&2
+fi
+if ! grep -q " /sys/kernel/debug " /proc/mounts; then
+	mount -t debugfs none /sys/kernel/debug
+fi
+if [ ! -r /sys/kernel/debug/ec/ec0/io ]; then
+	printf "%s\n" "fan-rpm: ec_sys did not create /sys/kernel/debug/ec/ec0/io" >&2
+	exit 1
+fi
+i=0
+while [ "$i" -lt 5 ]; do
+	if out=$(od -An -tu1 -j 102 -N 4 /sys/kernel/debug/ec/ec0/io 2>/dev/null); then
+		printf "%s\n" "$out"
+		exit 0
+	fi
+	i=$((i + 1))
+	sleep 1
+done
+printf "%s\n" "fan-rpm: EC read failed after 5 attempts (I/O error)" >&2
+exit 1
+'
+	if [ "$(id -u)" -eq 0 ]; then
+		if ! bytes=$(sh -c "$root_script"); then
+			notify 'EC read failed (root/EC error)'
+			exit 1
+		fi
+	else
+		if ! bytes=$(sudo -A sh -c "$root_script"); then
+			notify 'EC read failed (sudo/EC error)'
+			exit 1
+		fi
+	fi
+fi
+
+set -- $bytes
+if [ $# -ne 4 ]; then
+	printf 'fan-rpm: unexpected EC data: %s\n' "$bytes" >&2
+	notify 'unexpected EC data'
+	exit 1
+fi
+
+cpu_raw=$(($1 + $2 * 256))
+gpu_raw=$(($3 + $4 * 256))
+
+calc_rpm() {
+	if [ "$1" -eq 0 ] || [ "$1" -eq 65535 ]; then
+		printf 0
+	else
+		printf '%d' "$((2156220 / $1))"
+	fi
+}
+
+cpu_rpm=$(calc_rpm "$cpu_raw")
+gpu_rpm=$(calc_rpm "$gpu_raw")
+
+case $mode in
+all) notify "CPU $cpu_rpm RPM, GPU $gpu_rpm RPM" ;;
+cpu) notify "CPU $cpu_rpm RPM" ;;
+gpu) notify "GPU $gpu_rpm RPM" ;;
+esac
+
+case $mode in
+all)
+	printf 'CPU fan: %s RPM (EC raw %s)\n' "$cpu_rpm" "$cpu_raw"
+	printf 'GPU fan: %s RPM (EC raw %s)\n' "$gpu_rpm" "$gpu_raw"
+	if [ "$cpu_raw" -eq 0 ] && [ "$gpu_raw" -eq 0 ]; then
+		printf '%s\n' 'warning: EC returned 0 for both fans; not a valid tach reading' >&2
+	elif [ "$cpu_raw" -eq 65535 ] && [ "$gpu_raw" -eq 65535 ]; then
+		printf '%s\n' 'warning: EC returned 0xFFFF for both fans; offsets may not match this firmware' >&2
+	fi
+	;;
+cpu)
+	printf '%s\n' "$cpu_rpm"
+	;;
+gpu)
+	printf '%s\n' "$gpu_rpm"
+	;;
+esac
