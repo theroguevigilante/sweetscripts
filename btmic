@@ -83,12 +83,13 @@ mic_off() {
 status() {
 	card=$(bt_card)
 	if [ -z "$card" ]; then
-		printf 'no Bluetooth audio device connected\n'
-		return
+		msg="no Bluetooth audio device connected"
+	else
+		msg=$(printf 'card: %s\nprofile: %s\ndefault source: %s' \
+			"$card" "$(card_profile "$card")" "$(pactl get-default-source 2>/dev/null)")
 	fi
-	printf 'card:           %s\n' "$card"
-	printf 'profile:        %s\n' "$(card_profile "$card")"
-	printf 'default source: %s\n' "$(pactl get-default-source 2>/dev/null)"
+	printf '%s\n' "$msg"
+	notify-send "btmic" "$msg" 2>/dev/null
 }
 
 case ${1:-toggle} in
