@@ -58,6 +58,17 @@ status() {
 		fan_rpm=$(cat "$h/fan1_input" 2>/dev/null || printf '?')
 	done
 
+	pl1=$(cat /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw 2>/dev/null || printf '?')
+	pl2=$(cat /sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw 2>/dev/null || printf '?')
+	case "$pl1" in
+	''|*[!0-9]*) pl1_label=$pl1 ;;
+	*) pl1_label="$((pl1 / 1000000))W" ;;
+	esac
+	case "$pl2" in
+	''|*[!0-9]*) pl2_label=$pl2 ;;
+	*) pl2_label="$((pl2 / 1000000))W" ;;
+	esac
+
 	case "$profile:$turbo:$max" in
 	quiet:1:2000000) current=hush ;;
 	balanced:1:2500000) current=lock ;;
@@ -74,6 +85,8 @@ status() {
 	printf '%-17s %s\n' 'no_turbo:' "$turbo"
 	printf '%-17s %s\n' 'fan_boost_mode:' "$boost"
 	printf '%-17s %s\n' 'package_temp:' "$pkg_temp"
+	printf '%-17s %s\n' 'rapl_pl1:' "$pl1_label"
+	printf '%-17s %s\n' 'rapl_pl2:' "$pl2_label"
 	printf '%-17s %s\n' 'cpu_fan:' "$fan_rpm rpm (asus-wmi; run fan-rpm for EC tach)"
 
 	if command -v nvidia-smi >/dev/null 2>&1; then
@@ -88,7 +101,7 @@ status() {
 	esac
 
 	notify 'powermode: status' \
-		"mode=$current profile=$profile ceiling=$max_label temp=$pkg_temp"
+		"mode=$current profile=$profile ceiling=$max_label pl1=$pl1_label temp=$pkg_temp"
 }
 
 menu() {
@@ -140,9 +153,10 @@ unlock)
 	boost=1
 	turbo=0
 	max=4500000
-	epp=performance
+	epp=balance_performance
 	gpu=reset
-	desc='performance profile, 4.5 GHz cap, overboost fan'
+	# performance EPP holds ~4.2 GHz even at low load; use balance_performance.
+	desc='performance profile, 4.5 GHz cap, balance_performance EPP, overboost fan'
 	;;
 status)
 	status
