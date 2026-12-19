@@ -22,7 +22,7 @@ usage: powermode [hush|lock|unlock|status]
 No argument opens a dmenu picker.
   hush    quiet profile, silent fan, 2.0 GHz ceiling
   lock    balanced profile, normal fan, 2.5 GHz ceiling (boot default)
-  unlock  performance profile, overboost fan, 4.5 GHz ceiling (AC only)
+  unlock  performance profile, overboost fan, 4.5 GHz ceiling, GPU <=1400 MHz (AC only)
   status  show current settings and sensors
 EOF
 	exit 2
@@ -154,9 +154,10 @@ unlock)
 	turbo=0
 	max=4500000
 	epp=balance_performance
-	gpu=reset
+	# Static first step: cap the GPU below the 87C thermal slowdown point.
+	gpu=300,1400
 	# performance EPP holds ~4.2 GHz even at low load; use balance_performance.
-	desc='performance profile, 4.5 GHz cap, balance_performance EPP, overboost fan'
+	desc='performance profile, 4.5 GHz cap, balance_performance EPP, overboost fan, GPU <=1400MHz'
 	;;
 status)
 	status
@@ -216,6 +217,7 @@ else
 fi
 
 if command -v nvidia-smi >/dev/null 2>&1; then
+	nvidia-smi -pm 1 >/dev/null 2>&1 || true
 	if [ "$gpu" = reset ]; then
 		nvidia-smi -rgc >/dev/null || fail=1
 	else

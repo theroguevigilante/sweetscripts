@@ -1,8 +1,8 @@
 #!/bin/sh
 #
-# thermal-guard - cap CPU max frequency before TCC thermal throttling.
-# For the FX506LH, firmware does not enforce RAPL PL1, so use cpufreq caps.
-# Runs as root under runit; logs transitions to /run/thermal-guard.log.
+# thermal-guard - temperature-driven CPU frequency cap for the FX506LH.
+# Runs as root under runit. Reads x86_pkg_temp only; never touches the EC.
+# Logs transitions to /run/thermal-guard.log.
 
 set -eu
 
@@ -37,34 +37,26 @@ apply_cap() {
 	done
 }
 
-next_cap() {
-	b=$1
+down_cap() {
+	c=$1
 	t=$2
-	c=$3
-
-	if [ "$t" -ge 92000 ] && [ "$c" -gt 2800000 ]; then
+	if [ "$t" -ge 95000 ] && [ "$c" -gt 2800000 ]; then
 		c=2800000
-	elif [ "$t" -ge 89000 ] && [ "$c" -gt 3100000 ]; then
+	elif [ "$t" -ge 93000 ] && [ "$c" -gt 2800000 ]; then
+		c=2800000
+	elif [ "$t" -ge 91000 ] && [ "$c" -gt 3100000 ]; then
 		c=3100000
-	elif [ "$t" -ge 86000 ] && [ "$c" -gt 3400000 ]; then
-		c=3400000
-	elif [ "$t" -ge 83000 ] && [ "$c" -gt 3700000 ]; then
-		c=3700000
-	elif [ "$t" -ge 80000 ] && [ "$c" -gt 4000000 ]; then
-		c=4000000
+	elif [ "$t" -ge 88000 ] && [ "$c" -gt 3500000 ]; then
+		c=3500000
+	elif [ "$t" -ge 85000 ] && [ "$c" -gt 3800000 ]; then
+		c=3800000
+	elif [ "$t" -ge 82000 ] && [ "$c" -gt 4100000 ]; then
+		c=4100000
 	fi
-
-	case "$c" in
-	2800000) [ "$t" -le 85000 ] && c=3100000 ;;
-	3100000) [ "$t" -le 82000 ] && c=3400000 ;;
-	3400000) [ "$t" -le 79000 ] && c=3700000 ;;
-	3700000) [ "$t" -le 76000 ] && c=4000000 ;;
-	4000000) [ "$t" -le 74000 ] && c=$b ;;
-	esac
-
-	[ "$c" -gt "$b" ] && c=$b
 	printf '%s\n' "$c"
 }
+
+log=/run/thermal-guard.log
 
 if [ "${1:-}" = "--dry-run" ]; then
 	base=$(read_base)
@@ -73,20 +65,56 @@ if [ "${1:-}" = "--dry-run" ]; then
 	else
 		temp=$(read_temp) || { printf '%s\n' 'thermal-guard: no x86_pkg_temp sensor' >&2; exit 1; }
 	fi
-	cap=$(next_cap "$base" "$temp" "$base")
+	cap=$(down_cap "$base" "$temp")
 	printf 'base=%s temp=%s cap=%s\n' "$base" "$temp" "$cap"
 	exit 0
 fi
 
-log=/run/thermal-guard.log
-cap=$(read_base)
+log_event() {
+	printf '%s temp=%s ema=%s base=%s cap=%s %s\n' \
+		"$(date '+%Y-%m-%d %H:%M:%S')" "$1" "${ema:-?}" "$2" "$3" "$4" >> "$log"
+}
+
+base=$(read_base)
+cap=$base
+ema=
+up_timer=0
 last_written=0
 
+if temp=$(read_temp); then
+	ema=$temp
+	printf '%s guard-start temp=%s ema=%s base=%s cap=%s\n' \
+		"$(date '+%Y-%m-%d %H:%M:%S')" "$temp" "$ema" "$base" "$cap" >> "$log"
+else
+	printf '%s guard-start temp=? base=%s cap=%s\n' \
+		"$(date '+%Y-%m-%d %H:%M:%S')" "$base" "$cap" >> "$log"
+fi
+
 while :; do
-	base=$(read_base)
 	if ! temp=$(read_temp); then
 		sleep 1
 		continue
+	fi
+	if [ -z "$ema" ]; then
+		ema=$temp
+	fi
+
+	new_base=$(read_base)
+	if [ "$new_base" != "$base" ]; then
+		base=$new_base
+		cap=$base
+		ema=$temp
+		up_timer=0
+		if [ "$base" -le 2500000 ]; then
+			if [ "$last_written" -ne 0 ]; then
+				apply_cap "$base"
+				last_written=0
+			fi
+			log_event "$temp" "$base" "$cap" "base-change"
+			sleep 1
+			continue
+		fi
+		log_event "$temp" "$base" "$cap" "base-change"
 	fi
 
 	if [ "$base" -le 2500000 ]; then
@@ -95,15 +123,49 @@ while :; do
 			last_written=0
 		fi
 		cap=$base
+		up_timer=0
 		sleep 1
 		continue
 	fi
 
-	new=$(next_cap "$base" "$temp" "$cap")
-	if [ "$new" != "$cap" ]; then
-		cap=$new
-		printf '%s temp=%s base=%s cap=%s\n' \
-			"$(date '+%Y-%m-%d %H:%M:%S')" "$temp" "$base" "$cap" >> "$log"
+	if [ "$temp" -gt "$ema" ]; then
+		ema=$(( (temp + ema) / 2 ))
+	else
+		ema=$(( (temp * 15 + ema * 85) / 100 ))
+	fi
+
+	new_cap=$(down_cap "$cap" "$temp")
+	if [ "$new_cap" -lt "$cap" ]; then
+		cap=$new_cap
+		up_timer=0
+		log_event "$temp" "$base" "$cap" "down"
+	else
+		if [ "$cap" -lt "$base" ]; then
+			threshold=0
+			next_cap=0
+			case "$cap" in
+			2800000) threshold=86000; next_cap=3100000 ;;
+			3100000) threshold=83000; next_cap=3500000 ;;
+			3500000) threshold=80000; next_cap=3800000 ;;
+			3800000) threshold=77000; next_cap=4100000 ;;
+			4100000) threshold=74000; next_cap=4500000 ;;
+			esac
+			if [ "$threshold" -ne 0 ] && [ "$ema" -le "$threshold" ]; then
+				up_timer=$((up_timer + 1))
+				if [ "$up_timer" -ge 12 ]; then
+					cap=$next_cap
+					if [ "$cap" -gt "$base" ]; then
+						cap=$base
+					fi
+					up_timer=0
+					log_event "$temp" "$base" "$cap" "up"
+				fi
+			else
+				up_timer=0
+			fi
+		else
+			up_timer=0
+		fi
 	fi
 
 	if [ "$cap" -lt "$base" ]; then

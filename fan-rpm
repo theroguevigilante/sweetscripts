@@ -1,9 +1,8 @@
 #!/bin/sh
 #
 # fan-rpm - read CPU/GPU fan RPM from the FX506LH EC tachometers.
-# Read-only. Uses ec_sys + debugfs; needs root for the EC read.
-#
-# usage: fan-rpm [all|cpu|gpu]
+# Read-only: reads /sys/kernel/debug/ec/ec0/io only, never writes to the EC.
+# usage: fan-rpm [all|cpu|gpu|dump]
 
 set -eu
 
@@ -18,58 +17,91 @@ notify() {
 
 mode=${1:-all}
 case $mode in
-all|cpu|gpu) ;;
+all|cpu|gpu|dump) ;;
 *)
-	printf 'usage: %s [all|cpu|gpu]\n' "${0##*/}" >&2
+	printf 'usage: %s [all|cpu|gpu|dump]\n' "${0##*/}" >&2
 	exit 2
 	;;
 esac
 
 ec_path=${FAN_EC_IO:-/sys/kernel/debug/ec/ec0/io}
 
-if [ -r "$ec_path" ]; then
-	if ! bytes=$(od -An -tu1 -j 102 -N 4 "$ec_path" 2>/dev/null); then
-		printf '%s\n' 'fan-rpm: EC read failed (I/O error)' >&2
-		notify 'EC read failed (I/O error)'
+root_script='
+set -eu
+ec=$1
+mode=$2
+setup=$3
+
+if [ "$setup" = setup ]; then
+	modprobe ec_sys
+	if [ "$(cat /sys/module/ec_sys/parameters/write_support 2>/dev/null)" = Y ]; then
+		printf "%s\n" "fan-rpm: warning: ec_sys write_support=Y; this script only reads" >&2
+	fi
+	if ! grep -q " /sys/kernel/debug " /proc/mounts; then
+		mount -t debugfs none /sys/kernel/debug
+	fi
+fi
+
+if [ ! -r "$ec" ]; then
+	printf "%s\n" "fan-rpm: cannot read $ec" >&2
+	exit 1
+fi
+
+read_byte() {
+	off=$1
+	tries=0
+	while [ "$tries" -lt 4 ]; do
+		if b=$(od -An -tu1 -j "$off" -N 1 "$ec" 2>/dev/null | awk "{print \$1}"); then
+			if [ -n "$b" ]; then
+				printf "%s\n" "$b"
+				return 0
+			fi
+		fi
+		tries=$((tries + 1))
+		sleep 1
+	done
+	printf "%s\n" ERR
+	return 1
+}
+
+if [ "$mode" = dump ]; then
+	off=96
+	while [ "$off" -lt 128 ]; do
+		b=$(read_byte "$off" || true)
+		printf "0x%02X %s\n" "$off" "$b"
+		off=$((off + 1))
+	done
+	exit 0
+fi
+
+c_lo=$(read_byte 102 || true)
+c_hi=$(read_byte 103 || true)
+g_lo=$(read_byte 104 || true)
+g_hi=$(read_byte 105 || true)
+printf "%s %s %s %s\n" "$c_lo" "$c_hi" "$g_lo" "$g_hi"
+'
+
+if [ -n "${FAN_EC_IO:-}" ] && [ -r "$ec_path" ]; then
+	if ! bytes=$(sh -c "$root_script" sh "$ec_path" "$mode" no-setup); then
+		printf '%s\n' 'fan-rpm: EC read failed' >&2
+		notify 'EC read failed'
+		exit 1
+	fi
+elif [ "$(id -u)" -eq 0 ]; then
+	if ! bytes=$(sh -c "$root_script" sh "$ec_path" "$mode" setup); then
+		notify 'EC read failed (root/EC error)'
 		exit 1
 	fi
 else
-	root_script='
-set -eu
-modprobe ec_sys
-if [ "$(cat /sys/module/ec_sys/parameters/write_support 2>/dev/null)" = Y ]; then
-	printf "%s\n" "fan-rpm: warning: ec_sys write_support=Y; this script only reads" >&2
-fi
-if ! grep -q " /sys/kernel/debug " /proc/mounts; then
-	mount -t debugfs none /sys/kernel/debug
-fi
-if [ ! -r /sys/kernel/debug/ec/ec0/io ]; then
-	printf "%s\n" "fan-rpm: ec_sys did not create /sys/kernel/debug/ec/ec0/io" >&2
-	exit 1
-fi
-i=0
-while [ "$i" -lt 5 ]; do
-	if out=$(od -An -tu1 -j 102 -N 4 /sys/kernel/debug/ec/ec0/io 2>/dev/null); then
-		printf "%s\n" "$out"
-		exit 0
+	if ! bytes=$(sudo -A sh -c "$root_script" sh "$ec_path" "$mode" setup); then
+		notify 'EC read failed (sudo/EC error)'
+		exit 1
 	fi
-	i=$((i + 1))
-	sleep 1
-done
-printf "%s\n" "fan-rpm: EC read failed after 5 attempts (I/O error)" >&2
-exit 1
-'
-	if [ "$(id -u)" -eq 0 ]; then
-		if ! bytes=$(sh -c "$root_script"); then
-			notify 'EC read failed (root/EC error)'
-			exit 1
-		fi
-	else
-		if ! bytes=$(sudo -A sh -c "$root_script"); then
-			notify 'EC read failed (sudo/EC error)'
-			exit 1
-		fi
-	fi
+fi
+
+if [ "$mode" = dump ]; then
+	printf '%s\n' "$bytes"
+	exit 0
 fi
 
 set -- $bytes
@@ -79,8 +111,19 @@ if [ $# -ne 4 ]; then
 	exit 1
 fi
 
-cpu_raw=$(($1 + $2 * 256))
-gpu_raw=$(($3 + $4 * 256))
+cpu_lo=$1
+cpu_hi=$2
+gpu_lo=$3
+gpu_hi=$4
+
+cpu_ok=1
+if [ "$cpu_lo" = ERR ] || [ "$cpu_hi" = ERR ]; then
+	cpu_ok=0
+fi
+gpu_ok=1
+if [ "$gpu_lo" = ERR ] || [ "$gpu_hi" = ERR ]; then
+	gpu_ok=0
+fi
 
 calc_rpm() {
 	if [ "$1" -eq 0 ] || [ "$1" -eq 65535 ]; then
@@ -90,29 +133,61 @@ calc_rpm() {
 	fi
 }
 
-cpu_rpm=$(calc_rpm "$cpu_raw")
-gpu_rpm=$(calc_rpm "$gpu_raw")
-
-case $mode in
-all) notify "CPU $cpu_rpm RPM, GPU $gpu_rpm RPM" ;;
-cpu) notify "CPU $cpu_rpm RPM" ;;
-gpu) notify "GPU $gpu_rpm RPM" ;;
-esac
+if [ "$cpu_ok" = 1 ]; then
+	cpu_raw=$((cpu_lo + cpu_hi * 256))
+	cpu_rpm=$(calc_rpm "$cpu_raw")
+fi
+if [ "$gpu_ok" = 1 ]; then
+	gpu_raw=$((gpu_lo + gpu_hi * 256))
+	gpu_rpm=$(calc_rpm "$gpu_raw")
+fi
 
 case $mode in
 all)
-	printf 'CPU fan: %s RPM (EC raw %s)\n' "$cpu_rpm" "$cpu_raw"
-	printf 'GPU fan: %s RPM (EC raw %s)\n' "$gpu_rpm" "$gpu_raw"
-	if [ "$cpu_raw" -eq 0 ] && [ "$gpu_raw" -eq 0 ]; then
-		printf '%s\n' 'warning: EC returned 0 for both fans; not a valid tach reading' >&2
-	elif [ "$cpu_raw" -eq 65535 ] && [ "$gpu_raw" -eq 65535 ]; then
-		printf '%s\n' 'warning: EC returned 0xFFFF for both fans; offsets may not match this firmware' >&2
+	if [ "$cpu_ok" = 1 ]; then
+		printf 'CPU fan: %s RPM (EC raw %s)\n' "$cpu_rpm" "$cpu_raw"
+	else
+		printf '%s\n' 'CPU fan: n/a (EC I/O error)'
+	fi
+	if [ "$gpu_ok" = 1 ]; then
+		printf 'GPU fan: %s RPM (EC raw %s)\n' "$gpu_rpm" "$gpu_raw"
+	else
+		printf '%s\n' 'GPU fan: n/a (EC I/O error)'
+	fi
+
+	if [ "$cpu_ok" = 1 ] && [ "$gpu_ok" = 1 ]; then
+		notify "CPU $cpu_rpm RPM, GPU $gpu_rpm RPM"
+		if [ "$cpu_raw" -eq 0 ] && [ "$gpu_raw" -eq 0 ]; then
+			printf '%s\n' 'warning: EC returned 0 for both fans; not a valid tach reading' >&2
+		elif [ "$cpu_raw" -eq 65535 ] && [ "$gpu_raw" -eq 65535 ]; then
+			printf '%s\n' 'warning: EC returned 0xFFFF for both fans; offsets may not match this firmware' >&2
+		fi
+	elif [ "$cpu_ok" = 1 ]; then
+		notify "CPU $cpu_rpm RPM, GPU n/a (EC I/O error)"
+		exit 0
+	else
+		notify 'fan-rpm: CPU/GPU EC read failed'
+		exit 1
 	fi
 	;;
 cpu)
-	printf '%s\n' "$cpu_rpm"
+	if [ "$cpu_ok" = 1 ]; then
+		printf '%s\n' "$cpu_rpm"
+		notify "CPU $cpu_rpm RPM"
+	else
+		printf '%s\n' 'fan-rpm: CPU EC read failed' >&2
+		notify 'CPU fan: EC I/O error'
+		exit 1
+	fi
 	;;
 gpu)
-	printf '%s\n' "$gpu_rpm"
+	if [ "$gpu_ok" = 1 ]; then
+		printf '%s\n' "$gpu_rpm"
+		notify "GPU $gpu_rpm RPM"
+	else
+		printf '%s\n' 'fan-rpm: GPU EC read failed' >&2
+		notify 'GPU fan: EC I/O error'
+		exit 1
+	fi
 	;;
 esac

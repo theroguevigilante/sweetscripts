@@ -24,7 +24,7 @@ else
 	end=0
 fi
 
-printf 'time,epoch,cpu_pkg_c,pl1_w,pl2_w,cpu_avg_mhz,cpu_max_mhz,gpu_temp_c,gpu_power_w,gpu_sm_mhz,gpu_util_pct,gpu_throttle,load1\n' > "$out"
+printf 'time,epoch,cpu_pkg_c,pl1_w,pl2_w,cpu_avg_mhz,cpu_max_mhz,gpu_temp_c,gpu_power_w,gpu_sm_mhz,gpu_util_pct,gpu_throttle,gpu_mem_mib,load1\n' > "$out"
 printf 'logging to %s (Ctrl-C to stop)\n' "$out"
 
 trap 'exit 0' INT TERM
@@ -60,7 +60,7 @@ while :; do
 
 	gpu=''
 	if command -v nvidia-smi >/dev/null 2>&1; then
-		gpu=$(nvidia-smi --query-gpu=temperature.gpu,power.draw,clocks.sm,utilization.gpu,clocks_throttle_reasons.active --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ')
+		gpu=$(nvidia-smi --query-gpu=temperature.gpu,power.draw,clocks.sm,utilization.gpu,clocks_throttle_reasons.active,memory.used --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ')
 	fi
 
 	if [ -n "$gpu" ]; then
@@ -73,20 +73,22 @@ while :; do
 		gpu_clk=${3:-?}
 		gpu_util=${4:-?}
 		gpu_thr=${5:-?}
+		gpu_mem=${6:-?}
 	else
 		gpu_temp='?'
 		gpu_power='?'
 		gpu_clk='?'
 		gpu_util='?'
 		gpu_thr='?'
+		gpu_mem='?'
 	fi
 
 	load=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || printf '?')
 
-	printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+	printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
 		"$(date +%H:%M:%S)" "$now" "$pkg" "$pl1" "$pl2" \
 		"$cpu_avg" "$cpu_max" "$gpu_temp" "$gpu_power" "$gpu_clk" \
-		"$gpu_util" "$gpu_thr" "$load" >> "$out"
+		"$gpu_util" "$gpu_thr" "$gpu_mem" "$load" >> "$out"
 
 	sleep "$interval"
 done
