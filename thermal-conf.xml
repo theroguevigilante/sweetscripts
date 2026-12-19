@@ -15,7 +15,7 @@
 					<Hyst>3000</Hyst>
 					<type>passive</type>
 					<CoolingDevice>
-						<type>rapl_controller</type>
+						<type>rapl_controller_mmio</type>
 						<TargetState>35000000</TargetState>
 						<SamplingPeriod>2</SamplingPeriod>
 					</CoolingDevice>
@@ -26,7 +26,7 @@
 					<Hyst>3000</Hyst>
 					<type>passive</type>
 					<CoolingDevice>
-						<type>rapl_controller</type>
+						<type>rapl_controller_mmio</type>
 						<TargetState>30000000</TargetState>
 						<SamplingPeriod>2</SamplingPeriod>
 					</CoolingDevice>
@@ -37,7 +37,7 @@
 					<Hyst>3000</Hyst>
 					<type>passive</type>
 					<CoolingDevice>
-						<type>rapl_controller</type>
+						<type>rapl_controller_mmio</type>
 						<TargetState>25000000</TargetState>
 						<SamplingPeriod>2</SamplingPeriod>
 					</CoolingDevice>
@@ -48,7 +48,7 @@
 
 	<CoolingDevices>
 		<CoolingDevice>
-			<Type>rapl_controller</Type>
+			<Type>rapl_controller_mmio</Type>
 			<MinState>45000000</MinState>
 			<MaxState>15000000</MaxState>
 			<IncDecStep>1000000</IncDecStep>
