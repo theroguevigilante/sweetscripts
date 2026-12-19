@@ -22,7 +22,7 @@ usage: powermode [hush|lock|unlock|status]
 No argument opens a dmenu picker.
   hush    quiet profile, silent fan, 2.0 GHz ceiling
   lock    balanced profile, normal fan, 2.5 GHz ceiling (boot default)
-  unlock  performance profile, overboost fan, 4.5 GHz ceiling, GPU <=1400 MHz (AC only)
+  unlock  performance profile, overboost fan, 4.5 GHz ceiling (AC only)
   status  show current settings and sensors
 EOF
 	exit 2
@@ -136,7 +136,6 @@ hush)
 	turbo=1
 	max=2000000
 	epp=power
-	gpu=300,600
 	desc='quiet profile, 2.0 GHz cap, silent fan'
 	;;
 lock)
@@ -145,7 +144,6 @@ lock)
 	turbo=1
 	max=2500000
 	epp=balance_power
-	gpu=300,1100
 	desc='balanced profile, 2.5 GHz cap, normal fan'
 	;;
 unlock)
@@ -154,10 +152,8 @@ unlock)
 	turbo=0
 	max=4500000
 	epp=balance_performance
-	# Static first step: cap the GPU below the 87C thermal slowdown point.
-	gpu=300,1400
-	# performance EPP holds ~4.2 GHz even at low load; use balance_performance.
-	desc='performance profile, 4.5 GHz cap, balance_performance EPP, overboost fan, GPU <=1400MHz'
+	# EPP balance_performance lets idle clocks drop; LACT owns GPU settings.
+	desc='performance profile, 4.5 GHz cap, balance_performance EPP, overboost fan'
 	;;
 status)
 	status
@@ -185,7 +181,6 @@ boost=$2
 turbo=$3
 max=$4
 epp=$5
-gpu=$6
 
 fail=0
 check() {
@@ -214,15 +209,6 @@ if [ -w /sys/devices/platform/asus-nb-wmi/fan_boost_mode ]; then
 	printf "%s\n" "$boost" > /sys/devices/platform/asus-nb-wmi/fan_boost_mode
 else
 	printf "%s\n" "powermode: fan_boost_mode not writable, skipped" >&2
-fi
-
-if command -v nvidia-smi >/dev/null 2>&1; then
-	nvidia-smi -pm 1 >/dev/null 2>&1 || true
-	if [ "$gpu" = reset ]; then
-		nvidia-smi -rgc >/dev/null || fail=1
-	else
-		nvidia-smi -lgc "$gpu" >/dev/null || fail=1
-	fi
 fi
 
 check no_turbo "$turbo" "$(cat /sys/devices/system/cpu/intel_pstate/no_turbo)"
@@ -254,7 +240,7 @@ fi
 '
 
 if [ "$(id -u)" -eq 0 ]; then
-	if sh -c "$root_script" sh "$profile" "$boost" "$turbo" "$max" "$epp" "$gpu"; then
+	if sh -c "$root_script" sh "$profile" "$boost" "$turbo" "$max" "$epp"; then
 		:
 	else
 		rc=$?
@@ -262,7 +248,7 @@ if [ "$(id -u)" -eq 0 ]; then
 		exit "$rc"
 	fi
 else
-	if sudo -A sh -c "$root_script" sh "$profile" "$boost" "$turbo" "$max" "$epp" "$gpu"; then
+	if sudo -A sh -c "$root_script" sh "$profile" "$boost" "$turbo" "$max" "$epp"; then
 		:
 	else
 		rc=$?
