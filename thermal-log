@@ -1,0 +1,92 @@
+#!/bin/sh
+#
+# thermal-log - sample CPU/GPU thermals while reproducing a stutter.
+# usage: thermal-log [seconds] [interval]
+# Run before launching the game; samples go to ~/thermal-log-<timestamp>.csv
+
+set -eu
+
+duration=${1:-0}
+interval=${2:-2}
+out=${HOME:-/tmp}/thermal-log-$(date +%Y%m%d-%H%M%S).csv
+
+case "$duration" in
+''|*[!0-9]*) printf 'thermal-log: duration must be a number\n' >&2; exit 2 ;;
+esac
+case "$interval" in
+''|*[!0-9]*) printf 'thermal-log: interval must be a number\n' >&2; exit 2 ;;
+esac
+[ "$interval" -gt 0 ] || interval=2
+
+if [ "$duration" -gt 0 ]; then
+	end=$(( $(date +%s) + duration ))
+else
+	end=0
+fi
+
+printf 'time,epoch,cpu_pkg_c,pl1_w,pl2_w,cpu_avg_mhz,cpu_max_mhz,gpu_temp_c,gpu_power_w,gpu_sm_mhz,gpu_util_pct,gpu_throttle,load1\n' > "$out"
+printf 'logging to %s (Ctrl-C to stop)\n' "$out"
+
+trap 'exit 0' INT TERM
+
+while :; do
+	now=$(date +%s)
+	[ "$end" -gt 0 ] && [ "$now" -ge "$end" ] && break
+
+	pkg='?'
+	for z in /sys/class/thermal/thermal_zone*; do
+		[ "$(cat "$z/type" 2>/dev/null)" = x86_pkg_temp ] || continue
+		t=$(cat "$z/temp" 2>/dev/null || true)
+		if [ -n "$t" ]; then
+			pkg=$((t / 1000))
+		fi
+	done
+
+	pl1_raw=$(cat /sys/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw 2>/dev/null || true)
+	case "$pl1_raw" in
+	''|*[!0-9]*) pl1='?' ;;
+	*) pl1=$((pl1_raw / 1000000)) ;;
+	esac
+
+	pl2_raw=$(cat /sys/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw 2>/dev/null || true)
+	case "$pl2_raw" in
+	''|*[!0-9]*) pl2='?' ;;
+	*) pl2=$((pl2_raw / 1000000)) ;;
+	esac
+
+	cpu=$(awk -F': ' '/^cpu MHz/{if($2>max)max=$2; sum+=$2; n++} END{if(n) printf "%.0f,%.0f", sum/n, max; else printf "?,"}' /proc/cpuinfo 2>/dev/null || printf '?,?')
+	cpu_avg=${cpu%,*}
+	cpu_max=${cpu#*,}
+
+	gpu=''
+	if command -v nvidia-smi >/dev/null 2>&1; then
+		gpu=$(nvidia-smi --query-gpu=temperature.gpu,power.draw,clocks.sm,utilization.gpu,clocks_throttle_reasons.active --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ')
+	fi
+
+	if [ -n "$gpu" ]; then
+		oldifs=$IFS
+		IFS=,
+		set -- $gpu
+		IFS=$oldifs
+		gpu_temp=${1:-?}
+		gpu_power=${2:-?}
+		gpu_clk=${3:-?}
+		gpu_util=${4:-?}
+		gpu_thr=${5:-?}
+	else
+		gpu_temp='?'
+		gpu_power='?'
+		gpu_clk='?'
+		gpu_util='?'
+		gpu_thr='?'
+	fi
+
+	load=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || printf '?')
+
+	printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+		"$(date +%H:%M:%S)" "$now" "$pkg" "$pl1" "$pl2" \
+		"$cpu_avg" "$cpu_max" "$gpu_temp" "$gpu_power" "$gpu_clk" \
+		"$gpu_util" "$gpu_thr" "$load" >> "$out"
+
+	sleep "$interval"
+done

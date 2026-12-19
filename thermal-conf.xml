@@ -2,7 +2,7 @@
 <ThermalConfiguration>
 <Platform>
 	<Name>ASUS TUF Gaming F15 FX506LH</Name>
-	<ProductName>*FX506LH*</ProductName>
+	<ProductName>*</ProductName>
 	<Preference>QUIET</Preference>
 
 	<ThermalZones>
