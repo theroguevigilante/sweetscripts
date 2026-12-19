@@ -69,10 +69,10 @@ status() {
 	*) pl2_label="$((pl2 / 1000000))W" ;;
 	esac
 
-	case "$profile:$turbo:$max" in
-	quiet:1:2000000) current=hush ;;
-	balanced:1:2500000) current=lock ;;
-	performance:0:4500000) current=unlock ;;
+	case "$profile:$turbo" in
+	quiet:1) current=hush ;;
+	balanced:1) current=lock ;;
+	performance:0) current=unlock ;;
 	*) current=custom ;;
 	esac
 
@@ -228,7 +228,12 @@ check platform_profile "$profile" "$(cat /sys/firmware/acpi/platform_profile)"
 
 for p in /sys/devices/system/cpu/cpufreq/policy*; do
 	check "$p/scaling_governor" powersave "$(cat "$p/scaling_governor")"
-	check "$p/scaling_max_freq" "$max" "$(cat "$p/scaling_max_freq")"
+	got_max=$(cat "$p/scaling_max_freq")
+	if [ "$got_max" -gt "$max" ]; then
+		printf "powermode: %s: wanted <= %s, got %s\n" \
+			"$p/scaling_max_freq" "$max" "$got_max" >&2
+		fail=1
+	fi
 	if [ -e "$p/energy_performance_preference" ]; then
 		check "$p/energy_performance_preference" "$epp" "$(cat "$p/energy_performance_preference")"
 	fi

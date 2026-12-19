@@ -1,0 +1,118 @@
+#!/bin/sh
+#
+# thermal-guard - cap CPU max frequency before TCC thermal throttling.
+# For the FX506LH, firmware does not enforce RAPL PL1, so use cpufreq caps.
+# Runs as root under runit; logs transitions to /run/thermal-guard.log.
+
+set -eu
+
+read_temp() {
+	for z in /sys/class/thermal/thermal_zone*; do
+		[ "$(cat "$z/type" 2>/dev/null)" = x86_pkg_temp ] || continue
+		t=$(cat "$z/temp" 2>/dev/null || true)
+		if [ -n "$t" ]; then
+			printf '%s\n' "$t"
+			return 0
+		fi
+	done
+	return 1
+}
+
+read_base() {
+	profile=$(cat /sys/firmware/acpi/platform_profile 2>/dev/null || printf '?')
+	turbo=$(cat /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null || printf '?')
+	case "$profile:$turbo" in
+	quiet:1) printf '2000000\n' ;;
+	balanced:1) printf '2500000\n' ;;
+	performance:0) printf '4500000\n' ;;
+	performance:1) printf '2500000\n' ;;
+	*) printf '2500000\n' ;;
+	esac
+}
+
+apply_cap() {
+	c=$1
+	for p in /sys/devices/system/cpu/cpufreq/policy*; do
+		printf '%s\n' "$c" > "$p/scaling_max_freq" 2>/dev/null || true
+	done
+}
+
+next_cap() {
+	b=$1
+	t=$2
+	c=$3
+
+	if [ "$t" -ge 92000 ] && [ "$c" -gt 2800000 ]; then
+		c=2800000
+	elif [ "$t" -ge 89000 ] && [ "$c" -gt 3100000 ]; then
+		c=3100000
+	elif [ "$t" -ge 86000 ] && [ "$c" -gt 3400000 ]; then
+		c=3400000
+	elif [ "$t" -ge 83000 ] && [ "$c" -gt 3700000 ]; then
+		c=3700000
+	elif [ "$t" -ge 80000 ] && [ "$c" -gt 4000000 ]; then
+		c=4000000
+	fi
+
+	case "$c" in
+	2800000) [ "$t" -le 85000 ] && c=3100000 ;;
+	3100000) [ "$t" -le 82000 ] && c=3400000 ;;
+	3400000) [ "$t" -le 79000 ] && c=3700000 ;;
+	3700000) [ "$t" -le 76000 ] && c=4000000 ;;
+	4000000) [ "$t" -le 74000 ] && c=$b ;;
+	esac
+
+	[ "$c" -gt "$b" ] && c=$b
+	printf '%s\n' "$c"
+}
+
+if [ "${1:-}" = "--dry-run" ]; then
+	base=$(read_base)
+	if [ -n "${2:-}" ]; then
+		temp=$2
+	else
+		temp=$(read_temp) || { printf '%s\n' 'thermal-guard: no x86_pkg_temp sensor' >&2; exit 1; }
+	fi
+	cap=$(next_cap "$base" "$temp" "$base")
+	printf 'base=%s temp=%s cap=%s\n' "$base" "$temp" "$cap"
+	exit 0
+fi
+
+log=/run/thermal-guard.log
+cap=$(read_base)
+last_written=0
+
+while :; do
+	base=$(read_base)
+	if ! temp=$(read_temp); then
+		sleep 1
+		continue
+	fi
+
+	if [ "$base" -le 2500000 ]; then
+		if [ "$last_written" -ne 0 ]; then
+			apply_cap "$base"
+			last_written=0
+		fi
+		cap=$base
+		sleep 1
+		continue
+	fi
+
+	new=$(next_cap "$base" "$temp" "$cap")
+	if [ "$new" != "$cap" ]; then
+		cap=$new
+		printf '%s temp=%s base=%s cap=%s\n' \
+			"$(date '+%Y-%m-%d %H:%M:%S')" "$temp" "$base" "$cap" >> "$log"
+	fi
+
+	if [ "$cap" -lt "$base" ]; then
+		apply_cap "$cap"
+		last_written=$cap
+	elif [ "$last_written" -ne 0 ]; then
+		apply_cap "$base"
+		last_written=0
+	fi
+
+	sleep 1
+done
