@@ -1,4 +1,9 @@
 <?xml version="1.0"?>
+<!--
+  WARNING: LEGACY MANUAL SETUP - DO NOT MIX WITH THE AUTOMATED STACK.
+  This thermald RAPL config was superseded by auto-cpufreq (and thermald is now
+  disabled). Reference only; do not install alongside auto-cpufreq.
+-->
 <ThermalConfiguration>
 <Platform>
 	<Name>ASUS TUF Gaming F15 FX506LH</Name>

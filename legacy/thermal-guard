@@ -1,5 +1,10 @@
 #!/bin/sh
 #
+# WARNING: LEGACY MANUAL SETUP - DO NOT MIX WITH THE AUTOMATED STACK.
+# This daemon rewrites scaling_max_freq every second; auto-cpufreq owns CPU
+# frequency now. Kept for reference only. Do not install/enable it alongside
+# auto-cpufreq.
+#
 # thermal-guard - temperature-driven CPU frequency cap for the FX506LH.
 # Runs as root under runit. Reads x86_pkg_temp only; never touches the EC.
 # Logs transitions to /run/thermal-guard.log.

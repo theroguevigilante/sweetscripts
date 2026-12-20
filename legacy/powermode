@@ -1,5 +1,10 @@
 #!/bin/sh
 #
+# WARNING: LEGACY MANUAL SETUP - DO NOT MIX WITH THE AUTOMATED STACK.
+# This script writes CPU governor/EPP/turbo/frequency and ASUS profile/fan
+# settings now owned by auto-cpufreq and the asus-fan-boost runit service.
+# Kept for reference only. Run it and it will fight auto-cpufreq.
+#
 # powermode - ASUS TUF FX506LH power/thermal modes.
 # POSIX sh. All privileged writes happen in one sudo invocation.
 # Run without arguments for a dmenu picker (like bcn/wcn).
